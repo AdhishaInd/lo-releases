@@ -1,0 +1,93 @@
+name: VFS test
+
+# Runs virtual working copy tests on macOS (NFSv3) and Windows (ProjFS)
+# against a ref of AdhishaInd/myvcs.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Source branch, tag or commit in AdhishaInd/myvcs
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdhishaInd/myvcs
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-vfs-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-vfs-
+            ${{ runner.os }}-test-
+      - name: Build test binaries
+        id: build
+        run: |
+          cargo test -p myvcs-vfs --no-run
+          cargo test -p myvcs-client --test virtual --no-run
+      - name: VFS unit & NFS protocol tests
+        run: cargo test -p myvcs-vfs --no-fail-fast
+      - name: Real NFS kernel mount test
+        if: always() && steps.build.outcome == 'success'
+        run: cargo test -p myvcs-vfs --test nfs_mount -- --ignored --nocapture
+      - name: Virtual workspace end-to-end tests (NFS)
+        if: always() && steps.build.outcome == 'success'
+        run: cargo test -p myvcs-client --test virtual --no-fail-fast -- --test-threads=1 --nocapture
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      LO_PROJFS_REQUIRE: "1"
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AdhishaInd/myvcs
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-vfs-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-vfs-
+            ${{ runner.os }}-test-
+      - name: Enable Client-ProjFS
+        shell: powershell
+        run: |
+          $r = Enable-WindowsOptionalFeature -Online -FeatureName Client-ProjFS -NoRestart
+          Write-Host "Online=$($r.Online) RestartNeeded=$($r.RestartNeeded)"
+          Get-Item "$env:SystemRoot\System32\ProjectedFSLib.dll"
+      - name: Build test binaries
+        id: build
+        shell: bash
+        run: |
+          cargo test -p myvcs-vfs --no-run
+          cargo test -p myvcs-client --test virtual_windows --no-run
+      - name: VFS unit tests
+        run: cargo test -p myvcs-vfs --lib --no-fail-fast
+      - name: Real ProjFS provider tests
+        if: always() && steps.build.outcome == 'success'
+        run: cargo test -p myvcs-vfs --test projfs --no-fail-fast -- --test-threads=1 --nocapture
+      - name: Virtual workspace end-to-end tests (ProjFS)
+        if: always() && steps.build.outcome == 'success'
+        run: cargo test -p myvcs-client --test virtual_windows --no-fail-fast -- --test-threads=1 --nocapture
